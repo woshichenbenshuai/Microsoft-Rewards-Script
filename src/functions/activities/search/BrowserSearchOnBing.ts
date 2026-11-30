@@ -157,7 +157,7 @@ export class SearchOnBing extends BaseActivity {
 
     private async typeSearch(page: Page, query: string) {
         await this.ensureSearchReady(page)
-        await submitBingSearch(page, query, this.bot.utils.randomDelay(45, 90))
+        await submitBingSearch(page, query)
         await page.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => {})
     }
 }

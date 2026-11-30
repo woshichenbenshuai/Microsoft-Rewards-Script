@@ -52,7 +52,10 @@ function fixture(focusFailures = 0) {
         },
         waitForLoadState: async () => {},
         keyboard: {
-            type: async query => {
+            type: () => {
+                throw Error('Slow per-character keyboard typing entered')
+            },
+            insertText: async query => {
                 calls.push('type:' + query)
             },
             press: async key => {
@@ -89,7 +92,7 @@ test('stalled native typing closes its target and never retries or submits late'
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const { search, page, calls } = fixture()
     let releaseTyping
-    page.keyboard.type = () =>
+    page.keyboard.insertText = () =>
         new Promise(resolve => {
             releaseTyping = resolve
             calls.push('typing pending')

@@ -2,7 +2,7 @@ import type { Page } from 'patchright'
 import { withTimeout } from '../util/Async'
 
 /** Type through Chromium's keyboard after focusing the visible Bing input. */
-export async function submitBingSearch(page: Page, query: string, delay: number): Promise<void> {
+export async function submitBingSearch(page: Page, query: string): Promise<void> {
     const input = page.locator('#sb_form_q')
     await input.waitFor({ state: 'visible', timeout: 15000 })
     await input.scrollIntoViewIfNeeded({ timeout: 10000 })
@@ -10,13 +10,14 @@ export async function submitBingSearch(page: Page, query: string, delay: number)
 
     // On the CN homepage, locator.fill/pressSequentially can stall inside the
     // injected element action even when this input is visible and editable.
-    // Native keyboard events work on that same page without another DOM action.
+    // Insert the text in one native input event: per-character keyboard.type
+    // also stalls on long queries on this page, even after focus succeeds.
     try {
         await withTimeout(
             (async () => {
                 await page.keyboard.press('ControlOrMeta+A')
                 await page.keyboard.press('Backspace')
-                await page.keyboard.type(query, { delay })
+                await page.keyboard.insertText(query)
             })(),
             30000,
             'Bing search typing'

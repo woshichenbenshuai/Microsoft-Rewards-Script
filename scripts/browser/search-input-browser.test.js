@@ -14,10 +14,10 @@ test(
             await page.setContent(
                 '<form data-submissions="[]" onsubmit="event.preventDefault();this.dataset.submissions=JSON.stringify([...JSON.parse(this.dataset.submissions),this.elements.q.value])"><input id="sb_form_q" name="q" value="old query"></form>'
             )
-            await submitBingSearch(page, 'Beijing weather', 1)
-            await submitBingSearch(page, '北京天气', 1)
+            await submitBingSearch(page, 'quick resume tips for beginners')
+            await submitBingSearch(page, '北京天气')
             assert.deepEqual(JSON.parse(await page.locator('form').getAttribute('data-submissions')), [
-                'Beijing weather',
+                'quick resume tips for beginners',
                 '北京天气'
             ])
         } finally {

@@ -159,7 +159,7 @@ export class Search extends BaseActivity {
 
         for (let attempt = 1; attempt <= MAX_QUERY_ATTEMPTS; attempt++) {
             try {
-                await submitBingSearch(page, query, this.bot.utils.randomDelay(45, 90))
+                await submitBingSearch(page, query)
                 await this.bot.utils.wait(3000)
 
                 if (this.bot.config.searchSettings.scrollRandomResults) {
