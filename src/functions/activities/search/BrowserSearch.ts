@@ -1,6 +1,7 @@
 import type { Page } from 'patchright'
 
 import { URLs } from '../../../constants/urls'
+import { submitBingSearch } from '../../../browser/BingSearchInput'
 import { SearchQueryQueue } from '../../SearchQueryQueue'
 import { BaseActivity } from '../BaseActivity'
 import { BonusTracker } from './BonusTracker'
@@ -15,7 +16,6 @@ const MAX_QUERY_ATTEMPTS = 5
 const POINTS_MAX_SEARCHES = 100
 const POINTS_STAGNANT_LIMIT = 10
 
-const SEARCH_BOX = '#sb_form_q'
 const RESULT_LINK = '#b_results .b_algo h2'
 
 interface SessionStats {
@@ -159,24 +159,7 @@ export class Search extends BaseActivity {
 
         for (let attempt = 1; attempt <= MAX_QUERY_ATTEMPTS; attempt++) {
             try {
-                const searchBox = page.locator(SEARCH_BOX)
-
-                await searchBox.waitFor({ state: 'visible', timeout: 15000 })
-                // page.evaluate() has no action deadline and can stall on a busy
-                // renderer. Scroll via a cancellable element action instead.
-                await searchBox.scrollIntoViewIfNeeded({ timeout: 10000 })
-
-                await this.bot.utils.wait(1000)
-                if (!(await this.bot.browser.utils.ghostClick(page, SEARCH_BOX, { clickCount: 3 }))) {
-                    throw new Error('Search input click failed')
-                }
-                await searchBox.fill('', { timeout: 10000 })
-
-                await searchBox.pressSequentially(query, {
-                    delay: this.bot.utils.randomDelay(45, 90),
-                    timeout: 30000
-                })
-                await searchBox.press('Enter', { timeout: 10000 })
+                await submitBingSearch(page, query, this.bot.utils.randomDelay(45, 90))
                 await this.bot.utils.wait(3000)
 
                 if (this.bot.config.searchSettings.scrollRandomResults) {
@@ -202,7 +185,7 @@ export class Search extends BaseActivity {
                     'SEARCH-BING',
                     `Search attempt ${attempt}/${MAX_QUERY_ATTEMPTS} failed | query="${query}" | ${error instanceof Error ? error.message : String(error)}`
                 )
-                if (attempt === MAX_QUERY_ATTEMPTS) throw error
+                if (page.isClosed() || attempt === MAX_QUERY_ATTEMPTS) throw error
                 await this.recoverSearchPage(page, isMobile)
                 await this.bot.utils.wait(2000)
             }

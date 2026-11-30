@@ -3,8 +3,9 @@ import test from 'node:test'
 import searchModule from '../../dist/functions/activities/search/BrowserSearch.js'
 const Search = searchModule.Search
 
-function fixture(clickResults = [true]) {
+function fixture(focusFailures = 0) {
     const calls = []
+    let closed = false
     const bot = {
         logger: { warn() {} },
         config: {
@@ -15,15 +16,7 @@ function fixture(clickResults = [true]) {
             }
         },
         utils: { wait: async () => {}, randomDelay: () => 0 },
-        browser: {
-            utils: {
-                tryDismissAllMessages: async () => calls.push('dismiss'),
-                ghostClick: async () => {
-                    calls.push('click')
-                    return clickResults.shift() ?? true
-                }
-            }
-        }
+        browser: { utils: { tryDismissAllMessages: async () => calls.push('dismiss') } }
     }
     const box = {
         waitFor: async options => {
@@ -34,70 +27,97 @@ function fixture(clickResults = [true]) {
             assert.equal(options.timeout, 10000)
             calls.push('scroll')
         },
-        fill: async (_text, options) => {
+        focus: async options => {
             assert.equal(options.timeout, 10000)
-            calls.push('fill')
+            calls.push('focus')
+            if (focusFailures-- > 0) throw Error('Input focus timed out')
         },
-        pressSequentially: async (_query, options) => {
-            assert.equal(options.timeout, 30000)
-            calls.push('type')
+        fill: () => {
+            throw Error('Stalled element fill entered')
         },
-        press: async (key, options) => {
-            assert.equal(key, 'Enter')
-            assert.equal(options.timeout, 10000)
-            calls.push('submit')
+        pressSequentially: () => {
+            throw Error('Stalled element typing entered')
         }
     }
     const page = {
-        evaluate: () => {
-            throw Error('Unbounded page evaluation entered')
-        },
         locator: () => box,
+        isClosed: () => closed,
+        close: async () => {
+            closed = true
+            calls.push('close')
+        },
         goto: async (_url, options) => {
             assert.equal(options.timeout, 30000)
             calls.push('refresh')
         },
         waitForLoadState: async () => {},
         keyboard: {
-            type: () => {
-                throw Error('Unbounded keyboard API entered')
+            type: async query => {
+                calls.push('type:' + query)
             },
-            press: () => {
-                throw Error('Unbounded keyboard API entered')
+            press: async key => {
+                calls.push(key)
             }
         }
     }
     return { search: new Search(bot), page, calls }
 }
 
-test('the tenth search refreshes the page then uses bounded scroll and click before submitting', async () => {
+const inputCalls = ['visible', 'scroll', 'focus', 'ControlOrMeta+A', 'Backspace', 'type:query', 'Enter']
+
+test('the tenth search refreshes then types without entering the stalled element APIs', async () => {
     const { search, page, calls } = fixture()
     search.searchCount = 9
     await search.bingSearch(page, 'query', false)
-    assert.deepEqual(calls, ['refresh', 'dismiss', 'visible', 'scroll', 'click', 'fill', 'type', 'submit'])
+    assert.deepEqual(calls, ['refresh', 'dismiss', ...inputCalls])
 })
 
-test('failed click retries before typing, with no duplicate submission', async () => {
-    const { search, page, calls } = fixture([false, true])
+test('focus failure recovers before typing and submits only once', async () => {
+    const { search, page, calls } = fixture(1)
     await search.bingSearch(page, 'query', false)
-    assert.deepEqual(calls, [
-        'visible',
-        'scroll',
-        'click',
-        'refresh',
-        'dismiss',
-        'visible',
-        'scroll',
-        'click',
-        'fill',
-        'type',
-        'submit'
-    ])
+    assert.deepEqual(calls, ['visible', 'scroll', 'focus', 'refresh', 'dismiss', ...inputCalls])
 })
 
-test('five click failures exit without submitting or claiming a search', async () => {
-    const { search, page, calls } = fixture([false, false, false, false, false])
-    await assert.rejects(search.bingSearch(page, 'query', false), /Search input click failed/)
-    assert.equal(calls.filter(v => v === 'click').length, 5)
-    assert.ok(!calls.includes('fill') && !calls.includes('submit'))
+test('five focus failures exit without typing or submitting', async () => {
+    const { search, page, calls } = fixture(5)
+    await assert.rejects(search.bingSearch(page, 'query', false), /Input focus timed out/)
+    assert.equal(calls.filter(v => v === 'focus').length, 5)
+    assert.ok(!calls.includes('type:query') && !calls.includes('Enter'))
+})
+
+test('stalled native typing closes its target and never retries or submits late', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { search, page, calls } = fixture()
+    let releaseTyping
+    page.keyboard.type = () =>
+        new Promise(resolve => {
+            releaseTyping = resolve
+            calls.push('typing pending')
+        })
+    const result = assert.rejects(search.bingSearch(page, 'query', false), /Bing search typing timed out/)
+    for (let i = 0; i < 20 && !releaseTyping; i++) await Promise.resolve()
+    assert.ok(releaseTyping)
+    t.mock.timers.tick(30000)
+    await result
+    releaseTyping()
+    await Promise.resolve()
+    assert.equal(page.isClosed(), true)
+    assert.equal(calls.filter(v => v === 'focus').length, 1)
+    assert.ok(!calls.includes('Enter') && !calls.includes('refresh'))
+})
+
+test('submission timeout closes the page without issuing a second Enter', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { search, page, calls } = fixture()
+    page.keyboard.press = async key => {
+        calls.push(key)
+        if (key === 'Enter') return new Promise(() => {})
+    }
+    const result = assert.rejects(search.bingSearch(page, 'query', false), /Bing search submission timed out/)
+    for (let i = 0; i < 30 && !calls.includes('Enter'); i++) await Promise.resolve()
+    assert.ok(calls.includes('Enter'))
+    t.mock.timers.tick(10000)
+    await result
+    assert.equal(calls.filter(v => v === 'Enter').length, 1)
+    assert.equal(page.isClosed(), true)
 })
