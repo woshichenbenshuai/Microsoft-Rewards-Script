@@ -61,6 +61,35 @@ test('matches cards without IDs by unique destination or title and description',
     assert.equal(findDailySetCard([{ ...byText, offerIds: ['another-offer'] }], promotion), null)
 })
 
+test('matches the official referral introduction Daily Set card without permitting other Rewards actions', () => {
+    const referral = {
+        ...promotion,
+        title: '将推荐转化为奖励',
+        description: '当您的朋友在必应上搜索时，您可以赚取更多积分。只需分享邀请即可。',
+        destinationUrl: 'https://rewards.bing.com/refer?form=old'
+    }
+    const visible = {
+        ...card,
+        title: referral.title,
+        description: referral.description,
+        href: 'https://rewards.bing.com/refer?form=new&OCID=daily'
+    }
+    assert.equal(findDailySetCard([visible], referral), visible)
+    assert.equal(findDailySetCard([{ ...visible, title: '', description: '' }], referral)?.index, 0)
+    for (const href of [
+        'https://rewards.bing.com/redeem',
+        'https://rewards.bing.com/referandearn',
+        'https://rewards.bing.com/refer/send',
+        'https://rewards.bing.com.example.com/refer',
+        'http://rewards.bing.com/refer',
+        'https://rewards.bing.com:8443/refer'
+    ]) {
+        assert.equal(findDailySetCard([{ ...visible, href }], referral), null)
+    }
+    assert.equal(findDailySetCard([{ ...visible, disabled: true }], referral), null)
+    assert.equal(findDailySetCard([visible, { ...visible, index: 1 }], referral), null)
+})
+
 test('refuses hidden, locked, ambiguous and non-Bing controls even with a matching ID', () => {
     for (const invalid of [
         { ...card, visible: false },

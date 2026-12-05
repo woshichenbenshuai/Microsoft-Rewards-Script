@@ -62,7 +62,10 @@ function normalizeText(text: string): string {
 function destination(raw: string): URL | null {
     try {
         const url = new URL(raw, URLs.bing.rewardsFlyoutPage)
-        // This fallback opens Bing Daily Set links; other reward types keep their existing executor.
+        // The Daily Set can also link to the official referral introduction page.
+        // Opening this card does not send an invitation or enroll a referred user.
+        if (url.origin === 'https://rewards.bing.com' && url.pathname === '/refer') return url
+        // Other reward destinations keep their existing executor.
         if (url.protocol !== 'https:' || !['www.bing.com', 'cn.bing.com'].includes(url.hostname)) return null
         if (url.pathname !== '/search' && !url.pathname.startsWith('/spotlight/')) return null
         return url
