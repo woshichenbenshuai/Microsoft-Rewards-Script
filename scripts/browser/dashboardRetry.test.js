@@ -141,3 +141,100 @@ test('stops after three flyout attempts and reports the final failure', async ()
         )
     )
 })
+
+function browserReadFixture(error = new Error('Request timeout (20000 ms) exceeded.'), data = flyoutData(456)) {
+    let httpReads = 0,
+        browserReads = 0,
+        disposed = 0
+    const { bot, logs } = createBot(async config => {
+        httpReads++
+        if (config.url === PRIMARY_URL) throw new Error('Dashboard data missing from API response')
+        throw error
+    })
+    bot.mainDesktopPage = {
+        isClosed: () => false,
+        request: {
+            get: async (url, options) => {
+                browserReads++
+                assert.equal(url, FLYOUT_URL)
+                assert.equal(options.timeout, 20000)
+                assert.equal(options.maxRetries, 0)
+                assert.equal(options.headers.Cookie, 'test=account')
+                return {
+                    ok: () => true,
+                    json: async () => data,
+                    headersArray: () => [],
+                    dispose: async () => {
+                        disposed++
+                    }
+                }
+            }
+        }
+    }
+    bot.cookies.desktop = [
+        { name: 'test', value: 'account', domain: '.bing.com', path: '/', expires: -1, secure: true }
+    ]
+    return { bot, logs, counts: () => ({ httpReads, browserReads, disposed }) }
+}
+
+test('recovers exhausted transport timeouts with one browser GET and preserves its returned counters', async () => {
+    const data = flyoutData(456)
+    data.flyoutResult.userStatus.counters = { pcSearch: [{ pointProgress: 48, pointProgressMax: 60 }] }
+    const { bot, logs, counts } = browserReadFixture(undefined, data)
+    const dashboard = await new BrowserFunc(bot).getDashboardData()
+    assert.equal(dashboard.dashboard.userStatus.availablePoints, 456)
+    assert.deepEqual(dashboard.dashboard.userStatus.counters.pcSearch, data.flyoutResult.userStatus.counters.pcSearch)
+    assert.deepEqual(counts(), { httpReads: 6, browserReads: 1, disposed: 1 })
+    assert.ok(logs.some(entry => entry.args[2].includes('recovered through the active browser')))
+})
+
+test('does not use browser fallback for HTTP rejections, invalid data, or a closed browser', async () => {
+    for (const error of [
+        Object.assign(new Error('network rejected'), { status: 403 }),
+        new Error('Invalid flyout data')
+    ]) {
+        const { bot, counts } = browserReadFixture(error)
+        await assert.rejects(() => new BrowserFunc(bot).getDashboardData(), error)
+        assert.equal(counts().browserReads, 0)
+    }
+    const { bot, counts } = browserReadFixture()
+    bot.mainDesktopPage.isClosed = () => true
+    await assert.rejects(() => new BrowserFunc(bot).getDashboardData(), /timeout/)
+    assert.equal(counts().browserReads, 0)
+})
+
+test('fails after the single browser read fails and never reports a completed dashboard', async () => {
+    const { bot, logs } = browserReadFixture()
+    let reads = 0
+    bot.mainDesktopPage.request.get = async () => {
+        reads++
+        throw new Error('Browser read timeout')
+    }
+    await assert.rejects(() => new BrowserFunc(bot).getDashboardData(), /Request timeout/)
+    assert.equal(reads, 1)
+    assert.ok(logs.some(entry => entry.level === 'error'))
+})
+
+test('disposes a malformed browser response and keeps the run failed', async () => {
+    const { bot, counts } = browserReadFixture(undefined, {})
+    await assert.rejects(() => new BrowserFunc(bot).getDashboardData(), /Request timeout/)
+    assert.equal(counts().disposed, 1)
+})
+
+test('uses the active mobile session and retains account warnings from browser fallback', async () => {
+    const data = flyoutData()
+    data.userInfo.profile.attributes = { rbs: '1', SerpBotScore_upd: 'present', AdsBotScore_upd: 'present' }
+    data.flyoutResult.userStatus.counters = {
+        pcSearch: [{ pointProgressMax: 60 }],
+        activityAndQuiz: [{ pointProgressMax: 0 }],
+        dailyPoint: [{ pointProgressMax: 60 }]
+    }
+    const { bot, counts } = browserReadFixture(undefined, data)
+    bot.isMobile = true
+    bot.mainMobilePage = bot.mainDesktopPage
+    bot.mainDesktopPage = undefined
+    bot.cookies.mobile = bot.cookies.desktop
+    const dashboard = await new BrowserFunc(bot).getDashboardData()
+    assert.deepEqual(dashboard.dashboard.userWarnings, [{ name: 'Fraud_UserWarning_BotScore_UX' }])
+    assert.equal(counts().browserReads, 1)
+})

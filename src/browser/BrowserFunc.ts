@@ -103,6 +103,33 @@ export default class BrowserFunc {
                 return dashboard
             })
         } catch (error) {
+            const page = this.bot.isMobile ? this.bot.mainMobilePage : this.bot.mainDesktopPage
+            const status =
+                (error as { status?: number; response?: { status?: number } })?.status ??
+                (error as { response?: { status?: number } })?.response?.status
+            const transportFailed =
+                status === undefined &&
+                /timeout|timed out|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|network|fetch failed|socket/i.test(
+                    this.errorMessage(error)
+                )
+            if (transportFailed && page && !page.isClosed()) {
+                try {
+                    // Only repeat this read. Never replay a search or reward submission after an uncertain response.
+                    const dashboard = await this.readFlyoutWithBrowser(page, cookies, fingerprintHeaders)
+                    this.bot.logger.info(
+                        this.bot.isMobile,
+                        'GET-DASHBOARD-DATA',
+                        'Bing flyout recovered through the active browser request context'
+                    )
+                    return dashboard
+                } catch (browserError) {
+                    this.bot.logger.warn(
+                        this.bot.isMobile,
+                        'GET-DASHBOARD-DATA',
+                        `Browser dashboard read also failed | message=${this.errorMessage(browserError)}`
+                    )
+                }
+            }
             this.bot.logger.error(
                 this.bot.isMobile,
                 'GET-DASHBOARD-DATA',
@@ -110,6 +137,45 @@ export default class BrowserFunc {
             )
             throw error
         }
+    }
+
+    private async readFlyoutWithBrowser(
+        page: Page,
+        cookies: Cookie[] | undefined,
+        fingerprintHeaders: Record<string, string>
+    ): Promise<DashboardData> {
+        return await withTimeout(
+            (async () => {
+                const response = await page.request.get(URLs.bing.rewardsFlyoutUserInfo, {
+                    headers: {
+                        ...fingerprintHeaders,
+                        Accept: 'application/json',
+                        Cookie: this.buildCookieHeader(this.getCachedCookies(cookies, URLs.bing.rewardsFlyoutUserInfo)),
+                        Referer: `${URLs.bing.origin}/`,
+                        Origin: URLs.bing.origin
+                    },
+                    timeout: DASHBOARD_REQUEST_TIMEOUT_MS,
+                    maxRetries: 0
+                })
+                try {
+                    if (!response.ok()) throw new Error(`Browser dashboard read returned HTTP ${response.status()}`)
+                    const data = (await response.json()) as RewardsFlyoutData
+                    const dashboard = mapFlyoutToDashboard(data)
+                    await this.applyResponseCookies(
+                        URLs.bing.rewardsFlyoutUserInfo,
+                        response
+                            .headersArray()
+                            .filter(header => header.name.toLowerCase() === 'set-cookie')
+                            .map(header => header.value)
+                    )
+                    return dashboard
+                } finally {
+                    await response.dispose()
+                }
+            })(),
+            DASHBOARD_REQUEST_TIMEOUT_MS + 5000,
+            'Browser dashboard read'
+        )
     }
 
     private async withDashboardRetry<T>(endpoint: string, operation: () => Promise<T>): Promise<T> {
@@ -579,7 +645,11 @@ export default class BrowserFunc {
                     `Session not saved (browser already closing): ${error instanceof Error ? error.message : String(error)}`
                 )
             } else if (error instanceof OperationTimeoutError) {
-                this.bot.logger.warn(this.bot.isMobile, 'CLOSE-BROWSER', 'Session save timed out; closing without persisting it')
+                this.bot.logger.warn(
+                    this.bot.isMobile,
+                    'CLOSE-BROWSER',
+                    'Session save timed out; closing without persisting it'
+                )
             } else {
                 this.bot.logger.error(this.bot.isMobile, 'CLOSE-BROWSER', `Failed to save session: ${error}`)
             }
@@ -588,7 +658,11 @@ export default class BrowserFunc {
                 await withTimeout(browser.close(), SESSION_OPERATION_TIMEOUT_MS, 'browser context close')
 
                 if (rootBrowser) {
-                    await withTimeout(rootBrowser.close().catch(() => {}), SESSION_OPERATION_TIMEOUT_MS, 'browser process close')
+                    await withTimeout(
+                        rootBrowser.close().catch(() => {}),
+                        SESSION_OPERATION_TIMEOUT_MS,
+                        'browser process close'
+                    )
                 }
 
                 this.bot.logger.info(this.bot.isMobile, 'CLOSE-BROWSER', 'All browser resources closed.')
